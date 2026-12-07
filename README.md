@@ -14,7 +14,7 @@ Follow the [Python quickstart](https://thunderid.dev/docs/next/getting-started/c
 
 ## APIs
 
-See the [Python SDK API reference](https://github.com/thunder-id/python-sdks/blob/main/docs/reference.md).
+See the [Python SDK API reference](https://thunderid.dev/docs/next/sdks-and-tools/python/overview/).
 
 ## Contributing
 

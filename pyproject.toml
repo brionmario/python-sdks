@@ -19,9 +19,9 @@ dependencies = ["httpx>=0.28,<1", "PyJWT[crypto]>=2.10.1,<3", "keyring>=25.6,<26
 
 [project.urls]
 Homepage = "https://github.com/thunder-id/python-sdks#readme"
-Documentation = "https://github.com/thunder-id/python-sdks/tree/main/docs"
+Documentation = "https://thunderid.dev/docs/next/sdks-and-tools/python/overview/"
 Repository = "https://github.com/thunder-id/python-sdks"
-Issues = "https://github.com/thunder-id/python-sdks/issues"
+Issues = "https://github.com/thunder-id/thunderid/issues"
 
 [dependency-groups]
 dev = [
