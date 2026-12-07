@@ -1,0 +1,13 @@
+{
+  "banners": [
+    {
+      "name": "repo",
+      "file": "repo-banner.png",
+      "alt": "ThunderID Python SDK",
+      "eyebrow": "Official SDK",
+      "title": "Python <accent>SDK</accent>",
+      "desc": "ThunderID for Python developers. An async SDK for the ThunderID identity stack, supporting humans, AI agents, and machines.",
+      "logo": "python"
+    }
+  ]
+}
