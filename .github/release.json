@@ -1,0 +1,30 @@
+{
+  "title": "ThunderID Python SDK",
+  "releaseName": "ThunderID Python SDKs",
+  "repository": "thunder-id/python-sdks",
+  "tagPrefix": "v",
+  "versionFormat": "pep440",
+  "publishes": "PyPI",
+  "versionFiles": [
+    {
+      "path": "pyproject.toml",
+      "pattern": "^(version = \")([^\"]+)(\")"
+    },
+    {
+      "path": "uv.lock",
+      "pattern": "^(name = \"thunderid\"\\nversion = \")([^\"]+)(\")"
+    }
+  ],
+  "ignore": [
+    ".github",
+    ".agent",
+    ".claude",
+    ".coderabbit.yaml",
+    ".gitattributes",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "CHANGELOG.md",
+    "tests",
+    "docs"
+  ]
+}

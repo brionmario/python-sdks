@@ -1,68 +1,215 @@
 # Copyright 2026 The ThunderID Authors
 # SPDX-License-Identifier: Apache-2.0
 
-name: Release Python SDK
+# Releases the ThunderID Python SDK through a release pull request.
+#
+# On every push to main, next, or a maintenance branch (`<major>.x`, `<major>.<minor>.x`):
+#
+#   1. publish     If the version in the version files has no tag yet, which only happens once a release pull
+#                  request is merged (see release-pr-check.yml), it runs the checks, publishes it to PyPI, tags the version
+#                  and creates a GitHub release with its CHANGELOG entry.
+#   2. release-pr  Works out the next release from the pull requests merged since the last tag, and opens or
+#                  updates the release pull request, from `release/<branch>` in the bot's fork, with the new version and CHANGELOG entry. Each pull
+#                  request's label sets the bump: `breaking change` is a major, `Type/New Feature` a minor,
+#                  `Type/Bug` and `Type/Improvement` a patch, and `skip-changelog` releases nothing.
+#
+# Run it by hand on one of those branches to retry a failed publish, or to refresh the release pull request after
+# changing a label. A retry publishes the commit that set the version, never a later commit on the branch.
+#
+# Branch rules (.github/scripts/release.mjs):
+#   main            Any bump, stable versions. When next is merged in for a major, the next release is the stable
+#                   version (2.0.0-next.4 to 2.0.0).
+#   next            Main plus the work for the next major, kept in step with main by sync-next.yml. Any bump, and
+#                   every version is a prerelease (v2.0.0a0, a1, ...: PEP 440 has no -next.N).
+#   <major>.x       Patches and minors on that major.
+#   <maj>.<min>.x   Patches on that minor.
+# Maintenance branches are created by create-maintenance-branch.yml. A release from an older line, and a prerelease,
+# never becomes the repository's latest GitHub release.
+
+name: 🚀 Release
+
 on:
   push:
-    tags: ['v*']
+    branches:
+      - main
+      - next
+      - '[0-9]+.x'
+      - '[0-9]+.[0-9]+.x'
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
+
+env:
+  # The automation bot (THUNDERID_AUTOMATION_BOT), as its GitHub no-reply address, so its commits pass the DCO check.
+  RELEASE_GIT_USER_NAME: "thunder-automation-bot"
+  RELEASE_GIT_USER_EMAIL: "272109929+thunder-automation-bot@users.noreply.github.com"
+
 jobs:
-  build:
+  pending:
+    name: 🔍 Find the Unpublished Version
     runs-on: ubuntu-latest
     outputs:
-      prerelease: ${{ steps.version.outputs.prerelease }}
+      pending: ${{ steps.pending.outputs.pending }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b
+      # The push trigger lists the branches; a manual run could pick any branch, including a release pull request's.
+      - name: 🌿 Check the Branch
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$BRANCH" =~ ^(main|next|[0-9]+\.x|[0-9]+\.[0-9]+\.x)$ ]]; then
+            echo "::error::Releases run only from main, next and maintenance branches, not $BRANCH."
+            exit 1
+          fi
+
+      - name: 📥 Checkout Code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: 🔍 Find a Version Without a Tag or a GitHub Release
+        id: pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/release.mjs pending
+
+  verify:
+    name: ✅ Verify
+    needs: [pending]
+    if: needs.pending.outputs.pending != '[]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📥 Checkout Code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+          ref: ${{ fromJSON(needs.pending.outputs.pending)[0].sha }}
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b
         with:
           python-version: '3.11'
-      - run: python -m pip install uv==0.11.27
-      - run: uv sync --locked
-      - name: Match release tag to package version
+
+      - name: 📦 Install Dependencies
         run: |
-          uv run python -c 'import os,tomllib; v=tomllib.load(open("pyproject.toml","rb"))["project"]["version"]; assert os.environ["GITHUB_REF_NAME"] == "v"+v'
-      - name: Detect pre-release version
-        id: version
-        run: |
-          uv run python -c 'import tomllib; from packaging.version import Version; v=tomllib.load(open("pyproject.toml","rb"))["project"]["version"]; print("prerelease=" + str(Version(v).is_prerelease).lower())' >> "$GITHUB_OUTPUT"
-      - run: uv run ruff check . && uv run mypy src examples && uv run pytest
-      - run: uv build
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: distributions
-          path: dist/
-          if-no-files-found: error
+          python -m pip install uv==0.11.27
+          uv sync --locked
+
+      - name: 🔍 Lint, Type-check and Test
+        run: uv run ruff check . && uv run mypy src examples && uv run pytest
+
   publish:
-    needs: build
+    name: 📦 Publish
+    needs: [pending, verify]
+    if: needs.pending.outputs.pending != '[]'
     runs-on: ubuntu-latest
+    # One publish at a time across all branches, so a maintenance release and a main release never decide which is
+    # the latest at the same time. `queue: max` keeps every waiting publish; the default keeps only the newest.
+    concurrency:
+      group: release-publish
+      cancel-in-progress: false
+      queue: max
     environment: pypi
     permissions:
+      contents: write
+      # IMPORTANT: DO NOT REMOVE. `id-token` is required for trusted publishing to PyPI.
       id-token: write
+    env:
+      TAG: ${{ fromJSON(needs.pending.outputs.pending)[0].tag }}
+      VERSION: ${{ fromJSON(needs.pending.outputs.pending)[0].version }}
+      TITLE: ${{ fromJSON(needs.pending.outputs.pending)[0].title }}
+      PRERELEASE: ${{ fromJSON(needs.pending.outputs.pending)[0].prerelease }}
+      SHA: ${{ fromJSON(needs.pending.outputs.pending)[0].sha }}
     steps:
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      # The commit that set the version, as verified, not the branch tip.
+      - name: 📥 Checkout Code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
-          name: distributions
-          path: dist/
-      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b
+          token: ${{ secrets.THUNDERID_AUTOMATION_BOT }}
+          fetch-depth: 0
+          ref: ${{ fromJSON(needs.pending.outputs.pending)[0].sha }}
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b
         with:
           python-version: '3.11'
-      - run: python -m pip install uv==0.11.27
-      - run: uv publish --trusted-publishing always --check-url https://pypi.org/simple/
-  github-release:
-    needs: [build, publish]
+
+      - name: 📦 Build
+        run: |
+          python -m pip install uv==0.11.27
+          uv build
+
+      # Trusted publishing (the `pypi` environment). Files already on PyPI are skipped, so a re-run finishes a
+      # release that failed after publishing.
+      - name: 📦 Publish to PyPI
+        run: uv publish --trusted-publishing always --check-url https://pypi.org/simple/
+
+      # The GitHub release follows the PyPI release.
+      - name: 🏷️ Tag
+        run: |
+          set -euo pipefail
+          if git rev-parse -q --verify "refs/tags/$TAG" > /dev/null; then
+            echo "⏭️ $TAG already exists."
+          else
+            git tag "$TAG" "$SHA"
+            git push origin "$TAG"
+          fi
+
+      - name: 🚀 Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.THUNDERID_AUTOMATION_BOT }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --json tagName > /dev/null 2>&1; then
+            echo "⏭️ $TAG already has a GitHub release."
+            exit 0
+          fi
+          node .github/scripts/release.mjs notes "$VERSION" > "$RUNNER_TEMP/notes.md"
+          # Decided now, inside the publish slot, from the tags as they are: another branch may have released since.
+          git fetch --tags --force origin
+          latest=$(node .github/scripts/release.mjs latest "$VERSION")
+          args=(--title "$TITLE v$VERSION" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag)
+          [ "$PRERELEASE" = true ] && args+=(--prerelease)
+          [ "$latest" = true ] && args+=(--latest) || args+=(--latest=false)
+          gh release create "$TAG" "${args[@]}"
+
+  release-pr:
+    name: 📝 Update the Release Pull Request
+    needs: [pending, publish]
+    # Only once the merged release is out: with a version still to publish (say the checks failed), the next release
+    # would be worked out from a version that was never published.
+    if: ${{ !cancelled() && needs.pending.result == 'success' && (needs.pending.outputs.pending == '[]' || needs.publish.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pull-requests: write
     steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
-          PRERELEASE: ${{ needs.build.outputs.prerelease }}
-        run: |
-          if [ "$PRERELEASE" = false ]; then
-            gh release create "$RELEASE_TAG" --title "ThunderID Python SDK $RELEASE_TAG" --generate-notes
-          else
-            gh release create "$RELEASE_TAG" --title "ThunderID Python SDK $RELEASE_TAG" --generate-notes --prerelease
-          fi
+      # The branch as it is now, not the commit that started this run: a re-run of an old run then cannot close or
+      # roll back a release pull request a later run opened.
+      - name: 📥 Checkout Code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          token: ${{ secrets.THUNDERID_AUTOMATION_BOT }}
+          fetch-depth: 0
+          ref: ${{ github.ref_name }}
+
+      - name: 🏷️ Fetch New Tags
+        run: git fetch --tags --force origin
+
+      - name: 🍴 Find the Bot's Fork
+        id: fork
+        uses: ./.github/actions/bot-fork
+        with:
+          token: ${{ secrets.THUNDERID_AUTOMATION_BOT }}
+
+      # From `release/<branch>` in the bot's fork, force-pushed on every run, so the same pull request is updated.
+      - name: 📝 Open or Update the Release Pull Request
+        env:
+          GH_TOKEN: ${{ secrets.THUNDERID_AUTOMATION_BOT }}
+          RELEASE_FORK: ${{ steps.fork.outputs.fork }}
+        run: node .github/scripts/release.mjs pr
